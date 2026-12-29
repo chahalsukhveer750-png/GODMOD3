@@ -77,6 +77,7 @@ def _process_job_worker(
     aspect_ratio: str,
     burn_subtitles: bool,
     burn_titles: bool,
+    enable_whisper: bool,
 ) -> None:
     try:
         _update_job(job_id, status="processing", progress=5, message="Starting video processing…")
@@ -91,6 +92,7 @@ def _process_job_worker(
             aspect_ratio=aspect_ratio,
             burn_subtitles=burn_subtitles,
             burn_titles=burn_titles,
+            enable_whisper=enable_whisper,
             progress_cb=lambda pct, msg: _update_job(job_id, status="processing", progress=pct, message=msg),
         )
         _update_job(
@@ -148,6 +150,7 @@ async def upload_and_process(
     aspect_ratio: str = Form("original"),
     burn_subtitles: bool = Form(True),
     burn_titles: bool = Form(True),
+    enable_whisper: bool = Form(True),
 ) -> dict[str, Any]:
     original_name = Path(file.filename or "upload.mp4").name
     ext = Path(original_name).suffix.lower()
@@ -218,6 +221,7 @@ async def upload_and_process(
         aspect_ratio,
         burn_subtitles,
         burn_titles,
+        enable_whisper,
     )
 
     return {"job_id": job_id, "status": "queued", "message": "Processing started."}
@@ -317,10 +321,11 @@ async def get_job_file(job_id: str, filename: str, download: bool = False) -> Fi
         ".srt": "application/x-subrip; charset=utf-8",
         ".jpg": "image/jpeg",
         ".json": "application/json",
+        ".txt": "text/plain; charset=utf-8",
     }
     media_type = media_types.get(file_path.suffix.lower(), "application/octet-stream")
     headers = {}
-    if download or file_path.suffix.lower() == ".srt":
+    if download or file_path.suffix.lower() in {".srt", ".txt"}:
         headers["Content-Disposition"] = f'attachment; filename="{file_path.name}"'
     return FileResponse(path=str(file_path), media_type=media_type, headers=headers)
 

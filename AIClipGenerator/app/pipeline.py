@@ -1,4 +1,4 @@
-"""End-to-end highlight clip generation pipeline."""
+"""End-to-end highlight clip generation pipeline with Whisper Speech-to-Text."""
 
 from __future__ import annotations
 
@@ -13,7 +13,12 @@ from app.analyzer import analyze_video
 from app.config import DEFAULT_CLIP_COUNT, DEFAULT_CLIP_DURATION, OUTPUT_DIR
 from app.subtitles import write_ass, write_srt
 from app.title_generator import generate_title
-from app.transcriber import generate_clip_subtitles
+from app.transcriber import (
+    WHISPER_FEATURE_LABEL,
+    generate_clip_subtitles,
+    transcribe_video,
+    write_transcript_txt,
+)
 from app.video_processor import (
     extract_thumbnail,
     probe_video,
@@ -45,9 +50,10 @@ def run_pipeline(
     aspect_ratio: str = "original",
     burn_subtitles: bool = True,
     burn_titles: bool = True,
+    enable_whisper: bool = True,
     progress_cb: ProgressCallback | None = None,
 ) -> dict:
-    """Process an uploaded MP4 into highlight clips, subtitles, thumbnails, and manifest.json."""
+    """Process an uploaded MP4 into highlight clips, timestamped transcripts, subtitles, and manifest.json."""
 
     def report(pct: int, msg: str) -> None:
         if progress_cb:
@@ -61,16 +67,34 @@ def run_pipeline(
     job_dir = out_root / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    report(8, "Inspecting video metadata with FFprobe…")
+    report(6, "Inspecting video metadata with FFprobe…")
     meta = probe_video(source_video)
 
-    report(20, "Analyzing visual motion, scene cuts, and audio energy…")
+    report(14, f"Transcribing speech with {WHISPER_FEATURE_LABEL}…" if enable_whisper else "Skipping speech transcription…")
+    full_transcript = transcribe_video(
+        video_path=source_video,
+        has_audio=meta.has_audio,
+        enabled=enable_whisper,
+    )
+
+    transcript_json_url: str | None = None
+    transcript_txt_url: str | None = None
+    if full_transcript.available and full_transcript.segments:
+        t_json = job_dir / "transcript.json"
+        t_txt = job_dir / "transcript.txt"
+        t_json.write_text(json.dumps(full_transcript.to_dict(), indent=2), encoding="utf-8")
+        write_transcript_txt(full_transcript, t_txt)
+        transcript_json_url = f"/api/jobs/{job_id}/files/{t_json.name}"
+        transcript_txt_url = f"/api/jobs/{job_id}/files/{t_txt.name}"
+
+    report(30, "Analyzing visual motion, scene cuts, audio energy, and transcript timestamps…")
     analysis = analyze_video(
         video_path=source_video,
         meta=meta,
         clip_count=clip_count,
         target_duration=clip_duration,
         mode=mode,
+        full_transcript=full_transcript,
     )
 
     out_w, out_h = target_dimensions(meta.width, meta.height, aspect_ratio)
@@ -79,15 +103,14 @@ def run_pipeline(
 
     total = len(analysis.selected)
     for idx, cand in enumerate(analysis.selected, start=1):
-        pct_base = 35 + int(((idx - 1) / max(1, total)) * 58)
+        pct_base = 40 + int(((idx - 1) / max(1, total)) * 54)
         report(pct_base, f"Generating clip {idx} of {total} ({cand.selection_label})…")
 
-        cues, transcript_source, plain_text = generate_clip_subtitles(
-            video_path=source_video,
+        cues, transcript_source, transcript_label, plain_text = generate_clip_subtitles(
             candidate=cand,
             timeline=analysis.timeline,
             audio_analyzed=analysis.audio_analyzed,
-            has_audio=meta.has_audio,
+            full_transcript=full_transcript,
         )
 
         title = generate_title(
@@ -106,7 +129,6 @@ def run_pipeline(
         ass_path = job_dir / f"{stem}.ass"
         thumb_path = job_dir / f"{stem}.jpg"
 
-        # Always save SRT subtitle file alongside each clip
         write_srt(cues, cand.duration, srt_path)
 
         render_ass_path: Path | None = None
@@ -136,7 +158,6 @@ def run_pipeline(
             has_audio=meta.has_audio,
         )
 
-        # Clean up temporary ASS script so output/ stays tidy with MP4, SRT, JPG, manifest.json
         if ass_path.is_file():
             ass_path.unlink()
 
@@ -161,13 +182,14 @@ def run_pipeline(
             "audio_score": cand.audio_score,
             "motion_score": cand.motion_score,
             "scene_score": cand.scene_score,
+            "speech_score": cand.speech_score,
             "z_score": cand.z_score,
             "dominant_signal": cand.dominant_signal,
             "selection_mode": cand.selection_mode,
             "selection_label": cand.selection_label,
             "selection_reason": cand.selection_reason,
             "transcript_source": transcript_source,
-            "transcript_label": "Whisper Speech-to-Text" if transcript_source == "whisper" else "Signal-Based Captions (No Speech Model)",
+            "transcript_label": transcript_label,
             "captions": [
                 {"start": round(c.start, 2), "end": round(c.end, 2), "text": c.text}
                 for c in cues
@@ -176,6 +198,10 @@ def run_pipeline(
         })
 
     report(96, "Saving output manifest…")
+    transcript_payload = full_transcript.to_dict()
+    transcript_payload["transcript_url"] = transcript_json_url
+    transcript_payload["transcript_txt_url"] = transcript_txt_url
+
     manifest = {
         "job_id": job_id,
         "status": "completed",
@@ -189,6 +215,7 @@ def run_pipeline(
             "aspect_ratio": aspect_ratio,
             "burn_subtitles": burn_subtitles,
             "burn_titles": burn_titles,
+            "enable_whisper": enable_whisper,
         },
         "source_video": {
             "duration": round(meta.duration, 2),
@@ -199,6 +226,7 @@ def run_pipeline(
             "codec": meta.codec,
             "file_size_bytes": meta.file_size_bytes,
         },
+        "transcript": transcript_payload,
         "analysis": analysis.to_summary_dict(),
         "clips": clips_manifest,
         "zip_url": f"/api/jobs/{job_id}/download-all",

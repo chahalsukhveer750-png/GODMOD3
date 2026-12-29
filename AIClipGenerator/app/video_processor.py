@@ -262,6 +262,6 @@ def build_output_zip(job_dir: Path, zip_path: Path | None = None) -> Path:
 
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for item in sorted(job_dir.iterdir()):
-            if item.is_file() and item.suffix.lower() in {".mp4", ".srt", ".jpg", ".json"}:
+            if item.is_file() and item.suffix.lower() in {".mp4", ".srt", ".jpg", ".json", ".txt"}:
                 zf.write(item, arcname=item.name)
     return zip_path

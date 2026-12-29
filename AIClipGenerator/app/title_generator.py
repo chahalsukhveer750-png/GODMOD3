@@ -116,6 +116,7 @@ def generate_title(
         "audio_onset": _AUDIO_TITLES,
         "motion": _MOTION_TITLES,
         "scene_cut": _SCENE_TITLES,
+        "speech": _PEAK_TITLES,
         "combined": _PEAK_TITLES,
     }.get(dominant_signal, _PEAK_TITLES)
 

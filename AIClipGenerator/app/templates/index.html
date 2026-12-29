@@ -125,6 +125,10 @@
 
         <div class="checkbox-row">
           <label class="toggle-item">
+            <input type="checkbox" id="enableWhisper" name="enable_whisper" checked />
+            <span><strong>Whisper Speech-to-Text</strong> (timestamped transcript &amp; highlight ranking)</span>
+          </label>
+          <label class="toggle-item">
             <input type="checkbox" id="burnSubtitles" name="burn_subtitles" checked />
             <span>Burn subtitles into video (also exports <code>.srt</code>)</span>
           </label>
@@ -158,7 +162,10 @@
     <section class="results-section hidden" id="resultsSection" aria-labelledby="resultsHeading">
       <div class="results-banner" id="resultsBanner">
         <div class="results-banner-left">
-          <div class="mode-badge" id="resultModeBadge">AI-Selected Highlights</div>
+          <div class="results-badges">
+            <span class="mode-badge" id="resultModeBadge">AI-Selected Highlights</span>
+            <span class="whisper-badge hidden" id="resultWhisperBadge">Whisper Speech-to-Text</span>
+          </div>
           <h2 id="resultsHeading">Generated Clips</h2>
           <p id="resultsMeta" class="results-meta"></p>
           <p id="fallbackNotice" class="fallback-notice hidden"></p>
@@ -176,6 +183,7 @@
           </div>
           <div class="timeline-legend">
             <span class="legend-item"><i class="swatch swatch-curve"></i> Combined score</span>
+            <span class="legend-item hidden" id="speechLegendItem"><i class="swatch swatch-speech"></i> Speech</span>
             <span class="legend-item"><i class="swatch swatch-ai"></i> AI pick</span>
             <span class="legend-item"><i class="swatch swatch-even"></i> Evenly spaced ref</span>
           </div>
@@ -187,6 +195,20 @@
           <span id="timelineAudioNote" class="hint-text"></span>
           <span id="outputPathNote" class="mono-path"></span>
         </div>
+      </div>
+
+      <div class="panel transcript-panel hidden" id="transcriptPanel">
+        <div class="panel-header transcript-header">
+          <div>
+            <h3 id="transcriptHeading">Whisper Speech-to-Text Transcript</h3>
+            <p class="hint-text" id="transcriptMeta"></p>
+          </div>
+          <div class="transcript-actions hidden" id="transcriptActions">
+            <a href="#" class="btn-outline" id="downloadTranscriptTxt">Download .TXT</a>
+            <a href="#" class="btn-outline" id="downloadTranscriptJson">Download .JSON</a>
+          </div>
+        </div>
+        <div id="transcriptContent" class="transcript-list"></div>
       </div>
 
       <div class="clips-grid" id="clipsGrid"></div>

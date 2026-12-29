@@ -5,6 +5,8 @@ Signals extracted per 1-second bucket:
 - Scene cuts: HSV color histogram Bhattacharyya distance between consecutive frames (OpenCV)
 - Audio loudness: RMS energy computed from 16 kHz mono PCM WAV extracted via FFmpeg (NumPy)
 - Audio onset: positive jump in RMS loudness relative to the preceding second (NumPy)
+- Speech timestamps (when Whisper Speech-to-Text succeeds): timestamped segment density
+  and hook-word/punctuation excitement score mapped onto the timeline
 
 Always records clearly whether clips came from real signal/AI analysis
 (`selection_mode == "ai_highlight"`) or evenly spaced slicing
@@ -35,6 +37,7 @@ class TimelinePoint:
     audio_onset: float
     motion: float
     scene_cut: float
+    speech: float
     combined: float
 
 
@@ -51,6 +54,7 @@ class HighlightCandidate:
     audio_score: float
     motion_score: float
     scene_score: float
+    speech_score: float
     z_score: float
     dominant_signal: str
     selection_mode: str  # "ai_highlight" | "evenly_spaced_test"
@@ -68,6 +72,7 @@ class AnalysisResult:
     fallback_used: bool
     fallback_reason: str | None
     audio_analyzed: bool
+    speech_analyzed: bool
     signal_std: float
     clip_duration: float
     timeline: list[TimelinePoint]
@@ -82,6 +87,7 @@ class AnalysisResult:
             "fallback_used": self.fallback_used,
             "fallback_reason": self.fallback_reason,
             "audio_analyzed": self.audio_analyzed,
+            "speech_analyzed": self.speech_analyzed,
             "signal_std": round(self.signal_std, 2),
             "timeline": [asdict(pt) for pt in self.timeline],
             "evenly_spaced_reference": self.evenly_spaced_reference,
@@ -95,7 +101,6 @@ def _robust_normalize(arr: np.ndarray) -> np.ndarray:
     p_low = float(np.percentile(arr, 5))
     p_high = float(np.percentile(arr, 98))
     if p_high - p_low < 1e-6:
-        # Check absolute range in case only 1-2 spikes exist in a long video
         a_min, a_max = float(np.min(arr)), float(np.max(arr))
         if a_max - a_min < 1e-6:
             return np.zeros_like(arr, dtype=np.float32)
@@ -156,7 +161,6 @@ def _compute_visual_curve(video_path: Path, n_seconds: int) -> tuple[np.ndarray,
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         if not math.isfinite(fps) or fps <= 0:
             fps = 30.0
-        # Sample ~2 frames per second for fast yet responsive detection
         step_frames = max(1, int(round(fps / 2.0)))
 
         prev_gray: np.ndarray | None = None
@@ -207,6 +211,32 @@ def _compute_visual_curve(video_path: Path, n_seconds: int) -> tuple[np.ndarray,
     return _robust_normalize(motion), _robust_normalize(scene_cut)
 
 
+def _compute_speech_curve(full_transcript, n_seconds: int) -> tuple[np.ndarray, bool]:
+    """Map Whisper timestamped transcript segments onto a per-second [0, 100] curve."""
+    speech = np.zeros(n_seconds, dtype=np.float32)
+    if (
+        full_transcript is None
+        or not getattr(full_transcript, "available", False)
+        or not getattr(full_transcript, "segments", None)
+    ):
+        return speech, False
+
+    for seg in full_transcript.segments:
+        s_i = max(0, min(n_seconds - 1, int(math.floor(seg.start))))
+        e_i = max(s_i + 1, min(n_seconds, int(math.ceil(seg.end))))
+        score = float(getattr(seg, "interest_score", 60.0))
+        for sec in range(s_i, e_i):
+            overlap_s = max(float(sec), float(seg.start))
+            overlap_e = min(float(sec + 1), float(seg.end))
+            coverage = max(0.0, min(1.0, overlap_e - overlap_s))
+            speech[sec] = max(speech[sec], score * max(0.45, coverage))
+
+    if float(np.max(speech)) <= 1.0:
+        return np.zeros(n_seconds, dtype=np.float32), False
+
+    return np.clip(speech, 0.0, 100.0).astype(np.float32), True
+
+
 def _compute_evenly_spaced_windows(duration: float, clip_count: int, target_duration: float) -> list[tuple[float, float]]:
     """Return evenly spaced clip windows spanning the video (used for test/fallback mode)."""
     if duration <= 0 or clip_count <= 0:
@@ -229,7 +259,15 @@ def _compute_evenly_spaced_windows(duration: float, clip_count: int, target_dura
     return windows
 
 
-def _dominant_signal_name(audio_e: float, audio_o: float, motion: float, scene: float, audio_available: bool) -> str:
+def _dominant_signal_name(
+    audio_e: float,
+    audio_o: float,
+    motion: float,
+    scene: float,
+    speech: float,
+    audio_available: bool,
+    speech_available: bool,
+) -> str:
     scores = {
         "motion": motion,
         "scene_cut": scene,
@@ -237,6 +275,8 @@ def _dominant_signal_name(audio_e: float, audio_o: float, motion: float, scene: 
     if audio_available:
         scores["audio_energy"] = audio_e
         scores["audio_onset"] = audio_o
+    if speech_available:
+        scores["speech"] = speech
     best_name, best_val = max(scores.items(), key=lambda kv: kv[1])
     sorted_vals = sorted(scores.values(), reverse=True)
     if len(sorted_vals) >= 2 and abs(sorted_vals[0] - sorted_vals[1]) < 8.0 and best_val > 50.0:
@@ -249,12 +289,16 @@ def _format_reason(
     audio_e: float,
     motion: float,
     scene: float,
+    speech: float,
     z_score: float,
     combined: float,
     audio_available: bool,
+    speech_available: bool,
 ) -> str:
     parts: list[str] = []
-    if dominant in {"audio_energy", "audio_onset"} and audio_available:
+    if dominant == "speech" and speech_available:
+        parts.append(f"Whisper speech highlight ({speech:.0f}/100)")
+    elif dominant in {"audio_energy", "audio_onset"} and audio_available:
         parts.append(f"Audio peak ({audio_e:.0f}/100)")
     elif dominant == "motion":
         parts.append(f"Motion burst ({motion:.0f}/100)")
@@ -264,6 +308,8 @@ def _format_reason(
         parts.append(f"Multi-signal peak ({combined:.0f}/100)")
 
     extras: list[str] = []
+    if speech_available and dominant != "speech" and speech >= 45:
+        extras.append(f"speech {speech:.0f}")
     if audio_available and dominant not in {"audio_energy", "audio_onset"} and audio_e >= 50:
         extras.append(f"audio {audio_e:.0f}")
     if dominant != "motion" and motion >= 45:
@@ -284,6 +330,7 @@ def analyze_video(
     clip_count: int = 5,
     target_duration: float = 10.0,
     mode: str = "auto",
+    full_transcript=None,
 ) -> AnalysisResult:
     """Analyze a video and select `clip_count` highlights (or evenly spaced test clips)."""
     if mode not in {"auto", "ai", "test_even"}:
@@ -292,7 +339,6 @@ def analyze_video(
     duration = meta.duration
     n_seconds = max(1, int(math.ceil(duration)))
 
-    # Adapt clip length so short videos still produce `clip_count` distinct segments
     max_non_overlap = max(2.0, duration / max(1, clip_count))
     if duration >= target_duration * clip_count:
         clip_len = float(target_duration)
@@ -301,35 +347,33 @@ def analyze_video(
     else:
         clip_len = round(max(1.5, min(float(target_duration), duration * 0.6)), 2)
 
-    # Always compute even reference intervals so the UI can show side-by-side comparison
     even_windows = _compute_evenly_spaced_windows(duration, clip_count, clip_len)
     even_ref = [{"start_time": s, "end_time": e} for s, e in even_windows]
 
-    # Always extract real visual & audio signals (fast even in test_even mode so chart is informative)
     motion_curve, scene_curve = _compute_visual_curve(video_path, n_seconds)
     audio_curve, onset_curve, audio_ok = (
         _compute_audio_curve(video_path, n_seconds)
         if meta.has_audio
         else (np.zeros(n_seconds, dtype=np.float32), np.zeros(n_seconds, dtype=np.float32), False)
     )
+    speech_curve, speech_ok = _compute_speech_curve(full_transcript, n_seconds)
 
+    # Dynamically renormalize weights over the signals actually available
+    active_weights: dict[str, tuple[float, np.ndarray]] = {
+        "motion": (SCORE_WEIGHTS["motion"], motion_curve),
+        "scene_cut": (SCORE_WEIGHTS["scene_cut"], scene_curve),
+    }
     if audio_ok:
-        w = SCORE_WEIGHTS
-        combined = (
-            audio_curve * w["audio_energy"]
-            + onset_curve * w["audio_onset"]
-            + motion_curve * w["motion"]
-            + scene_curve * w["scene_cut"]
-        )
-    else:
-        # Renormalize cleanly over visual signals when no audio track exists
-        vis_total = SCORE_WEIGHTS["motion"] + SCORE_WEIGHTS["scene_cut"]
-        combined = (
-            motion_curve * (SCORE_WEIGHTS["motion"] / vis_total)
-            + scene_curve * (SCORE_WEIGHTS["scene_cut"] / vis_total)
-        )
+        active_weights["audio_energy"] = (SCORE_WEIGHTS["audio_energy"], audio_curve)
+        active_weights["audio_onset"] = (SCORE_WEIGHTS["audio_onset"], onset_curve)
+    if speech_ok:
+        active_weights["speech_score"] = (SCORE_WEIGHTS["speech_score"], speech_curve)
 
-    # Smooth combined curve lightly with a 3-second kernel so single-frame glitches don't dominate
+    total_w = sum(w for w, _ in active_weights.values())
+    combined = np.zeros(n_seconds, dtype=np.float32)
+    for w, curve in active_weights.values():
+        combined += curve * (w / total_w)
+
     if n_seconds >= 3:
         kernel = np.array([0.2, 0.6, 0.2], dtype=np.float32)
         smoothed = np.convolve(combined, kernel, mode="same")
@@ -346,6 +390,7 @@ def analyze_video(
             audio_onset=round(float(onset_curve[i]), 1),
             motion=round(float(motion_curve[i]), 1),
             scene_cut=round(float(scene_curve[i]), 1),
+            speech=round(float(speech_curve[i]), 1),
             combined=round(float(smoothed[i]), 1),
         )
         for i in range(n_seconds)
@@ -360,6 +405,7 @@ def analyze_video(
             a_sc = float(np.mean(audio_curve[s_i:e_i])) if audio_ok else 0.0
             m_sc = float(np.mean(motion_curve[s_i:e_i]))
             sc_sc = float(np.mean(scene_curve[s_i:e_i]))
+            sp_sc = float(np.mean(speech_curve[s_i:e_i])) if speech_ok else 0.0
             comb_sc = float(np.mean(smoothed[s_i:e_i]))
             reason = (
                 f"Fallback evenly spaced slice — {fallback_reason}"
@@ -377,6 +423,7 @@ def analyze_video(
                     audio_score=round(a_sc, 1),
                     motion_score=round(m_sc, 1),
                     scene_score=round(sc_sc, 1),
+                    speech_score=round(sp_sc, 1),
                     z_score=round((comb_sc - signal_mean) / max(signal_std, 1.0), 2),
                     dominant_signal="even_slice",
                     selection_mode="evenly_spaced_test",
@@ -391,6 +438,7 @@ def analyze_video(
             fallback_used=fallback_used,
             fallback_reason=fallback_reason,
             audio_analyzed=audio_ok,
+            speech_analyzed=speech_ok,
             signal_std=signal_std,
             clip_duration=clip_len,
             timeline=timeline,
@@ -398,22 +446,19 @@ def analyze_video(
             evenly_spaced_reference=even_ref,
         )
 
-    # Explicit test mode
     if mode == "test_even":
         return _build_even_result(fallback_used=False, fallback_reason=None)
 
-    # Detect videos with virtually zero signal variation (e.g. blank/static silent video)
     low_variance = signal_std < 1.5
     if low_variance:
-        reason = "Video has almost no measurable audio or visual variation (static/flat signal)"
+        reason = "Video has almost no measurable speech, audio, or visual variation (static/flat signal)"
         if mode == "ai":
             raise ValueError(
                 f"AI highlight detection refused to fake peaks: {reason}. "
-                "Try a video with more action/sound or switch to 'Evenly Spaced Test Clips'."
+                "Try a video with more speech/action/sound or switch to 'Evenly Spaced Test Clips'."
             )
         return _build_even_result(fallback_used=True, fallback_reason=reason)
 
-    # Evaluate every valid candidate window start (1s resolution)
     max_start = max(0.0, duration - clip_len)
     if max_start <= 0.5:
         reason = f"Video ({duration:.1f}s) is too short to rank distinct segments"
@@ -421,7 +466,7 @@ def analyze_video(
             raise ValueError(f"AI highlight detection needs a longer video: {reason}.")
         return _build_even_result(fallback_used=True, fallback_reason=reason)
 
-    window_scores: list[tuple[float, float, float]] = []  # (window_score, start, peak_sec)
+    window_scores: list[tuple[float, float, float]] = []
     step_s = 1.0 if duration >= 15.0 else 0.5
     cur = 0.0
     while cur <= max_start + 1e-6:
@@ -430,16 +475,14 @@ def analyze_video(
         s_i = min(n_seconds - 1, max(0, int(math.floor(s))))
         e_i = min(n_seconds, max(s_i + 1, int(math.ceil(e))))
         seg = smoothed[s_i:e_i]
-        # Reward windows with a strong peak AND high sustained energy
         w_score = float(0.60 * np.max(seg) + 0.40 * np.mean(seg))
         peak_offset = int(np.argmax(seg))
         peak_sec = min(duration, s + peak_offset + 0.5)
         window_scores.append((w_score, round(s, 2), round(peak_sec, 2)))
         cur += step_s
 
-    # Greedy peak selection with non-maximum suppression (prevent overlaps)
     window_scores.sort(key=lambda item: item[0], reverse=True)
-    chosen: list[tuple[float, float, float, float]] = []  # (score, start, end, peak)
+    chosen: list[tuple[float, float, float, float]] = []
     min_gap = max(0.0, min(clip_len * 0.95, max(0.5, (duration - clip_len) / max(1, clip_count) * 0.85)))
 
     for w_score, s, peak in window_scores:
@@ -451,7 +494,6 @@ def analyze_video(
         if not overlaps and not too_close:
             chosen.append((w_score, s, e, peak))
 
-    # Relax minimum gap (still strictly non-overlapping) if we still need clips
     if len(chosen) < clip_count:
         for w_score, s, peak in window_scores:
             if len(chosen) >= clip_count:
@@ -461,7 +503,6 @@ def analyze_video(
             if not overlaps:
                 chosen.append((w_score, s, e, peak))
 
-    # Last-resort fill only for ultra-short videos (< 5 * min clip len)
     if len(chosen) < clip_count:
         for s, e in even_windows:
             if len(chosen) >= clip_count:
@@ -472,7 +513,6 @@ def analyze_video(
                 seg = smoothed[s_i:e_i]
                 chosen.append((float(np.mean(seg)), s, e, round(s + (e - s) / 2.0, 2)))
 
-    # Rank selected highlights highest score first
     chosen.sort(key=lambda item: item[0], reverse=True)
 
     selected: list[HighlightCandidate] = []
@@ -483,9 +523,10 @@ def analyze_video(
         o_sc = float(np.max(onset_curve[s_i:e_i])) if audio_ok else 0.0
         m_sc = float(np.max(motion_curve[s_i:e_i]))
         sc_sc = float(np.max(scene_curve[s_i:e_i]))
-        dom = _dominant_signal_name(a_sc, o_sc, m_sc, sc_sc, audio_ok)
+        sp_sc = float(np.max(speech_curve[s_i:e_i])) if speech_ok else 0.0
+        dom = _dominant_signal_name(a_sc, o_sc, m_sc, sc_sc, sp_sc, audio_ok, speech_ok)
         z = (w_score - signal_mean) / max(signal_std, 1.0)
-        reason = _format_reason(dom, a_sc, m_sc, sc_sc, z, w_score, audio_ok)
+        reason = _format_reason(dom, a_sc, m_sc, sc_sc, sp_sc, z, w_score, audio_ok, speech_ok)
 
         selected.append(
             HighlightCandidate(
@@ -498,6 +539,7 @@ def analyze_video(
                 audio_score=round(a_sc, 1),
                 motion_score=round(m_sc, 1),
                 scene_score=round(sc_sc, 1),
+                speech_score=round(sp_sc, 1),
                 z_score=round(z, 2),
                 dominant_signal=dom,
                 selection_mode="ai_highlight",
@@ -513,6 +555,7 @@ def analyze_video(
         fallback_used=False,
         fallback_reason=None,
         audio_analyzed=audio_ok,
+        speech_analyzed=speech_ok,
         signal_std=signal_std,
         clip_duration=clip_len,
         timeline=timeline,

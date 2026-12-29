@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR, help="Base folder to save clip outputs")
     parser.add_argument("--no-subtitles", action="store_true", help="Do not burn subtitles into video")
     parser.add_argument("--no-titles", action="store_true", help="Do not burn title/badge overlay into video")
+    parser.add_argument("--no-whisper", action="store_true", help="Skip Whisper Speech-to-Text transcription")
 
     args = parser.parse_args(argv)
     if not args.video.is_file():
@@ -52,10 +53,15 @@ def main(argv: list[str] | None = None) -> int:
         aspect_ratio=args.aspect,
         burn_subtitles=not args.no_subtitles,
         burn_titles=not args.no_titles,
+        enable_whisper=not args.no_whisper,
         progress_cb=on_progress,
     )
 
+    tr = manifest.get("transcript", {})
     print(f"\nMode used : {manifest['analysis']['effective_label']}")
+    print(f"Transcript: {tr.get('label', 'n/a')} ({tr.get('segment_count', 0)} segments)")
+    if tr.get("error") and not tr.get("available"):
+        print(f"Whisper   : {tr['error']}")
     if manifest["analysis"]["fallback_used"]:
         print(f"Fallback  : {manifest['analysis']['fallback_reason']}")
     print(f"Output dir: {manifest['output_dir']}\n")
@@ -63,9 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"  #{clip['rank']} [{clip['selection_label']}] "
             f"{clip['start_time']:.1f}s–{clip['end_time']:.1f}s "
-            f"(score {clip['score']:.1f}) -> {clip['filename']}"
+            f"(score {clip['score']:.1f}, speech {clip.get('speech_score', 0):.0f}) -> {clip['filename']}"
         )
         print(f"     Title : {clip['title']}")
+        print(f"     Sub   : {clip['transcript_label']}")
         print(f"     Why   : {clip['selection_reason']}")
     return 0
 

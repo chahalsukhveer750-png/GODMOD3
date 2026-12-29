@@ -29,12 +29,13 @@ ALLOWED_EXTENSIONS = {".mp4", ".mov", ".m4v"}  # primarily MP4
 WHISPER_MODEL = os.getenv("AICLIP_WHISPER_MODEL", "base")
 ENABLE_WHISPER = os.getenv("AICLIP_ENABLE_WHISPER", "auto").lower()
 
-# Weights for multi-modal highlight scoring
+# Weights for multi-modal highlight scoring (renormalized dynamically when audio or speech is absent)
 SCORE_WEIGHTS = {
-    "audio_energy": 0.40,
-    "audio_onset": 0.15,
-    "motion": 0.30,
-    "scene_cut": 0.15,
+    "audio_energy": 0.28,
+    "audio_onset": 0.10,
+    "motion": 0.22,
+    "scene_cut": 0.12,
+    "speech_score": 0.28,
 }
 
 # Font lookup order for FFmpeg drawtext / subtitles

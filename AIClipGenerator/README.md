@@ -17,11 +17,13 @@ No paid API keys required. Runs completely locally out of the box.
   - Web UI badges & colors (**Teal** = AI-Selected Highlight, **Amber** = Evenly Spaced Test Clip)
   - Signal timeline SVG comparing selected windows directly against evenly spaced reference intervals
   - `manifest.json` fields (`selection_mode`, `selection_label`, `selection_reason`, `fallback_used`, `fallback_reason`, `transcript_source`)
-- **Subtitles & Engaging Titles** — Generates `.srt` subtitle files alongside every clip and burns clean subtitles + title banners directly into each MP4 via FFmpeg (`libass`).
-  - Automatically uses local **Whisper** (`faster-whisper` or `openai-whisper`) if installed for real speech-to-text transcripts (`transcript_source: "whisper"`).
-  - Without Whisper, honestly uses **Signal-Based Captions** (`transcript_source: "signal_captions"`) describing detected audio/motion/scene activity — never pretending to be spoken dialogue.
+- **Whisper Speech-to-Text (`faster-whisper`)** — Automatically transcribes uploaded videos once using local `faster-whisper` (via FFmpeg-decoded 16 kHz mono PCM NumPy arrays, avoiding PyAV 19 incompatibilities):
+  - Generates full timestamped transcripts (`transcript.json` and `transcript.txt`)
+  - Feeds speech timestamps, pacing, and hook keywords directly into highlight clip ranking
+  - Slices real spoken captions into every clip's `.srt` file and burned-in `.ass` subtitles, clearly labeled **`Whisper Speech-to-Text`**
+  - Gracefully falls back to **Signal-Based Captions (No Speech Transcript)** with an explicit error/status note if Whisper isn't installed, fails, or no speech is detected
 - **Original or Vertical 9:16 Framing** — Export in original aspect ratio or mobile-ready 9:16 (720×1280 with blurred background fill for Reels, Shorts, and TikTok).
-- **Saved Output Folder & ZIP Download** — Every job saves all 5 `.mp4` clips, `.srt` subtitle files, `.jpg` thumbnails, and `manifest.json` inside `output/<job_id>/`, with one-tap **Download All (.zip)**.
+- **Saved Output Folder & ZIP Download** — Every job saves all 5 `.mp4` clips, `.srt` subtitle files, `.jpg` thumbnails, `transcript.json`/`transcript.txt` (when speech is detected), and `manifest.json` inside `output/<job_id>/`, with one-tap **Download All (.zip)**.
 - **Mobile-Friendly Web Interface + CLI** — Responsive single-page app built for phones, tablets, and desktops, plus a terminal CLI.
 
 ## Project Structure
@@ -31,8 +33,8 @@ AIClipGenerator/
 ├── app/
 │   ├── __init__.py
 │   ├── config.py            # Paths, defaults, scoring weights, font & FFmpeg lookup
-│   ├── analyzer.py          # OpenCV + NumPy/FFmpeg highlight detection & fallback logic
-│   ├── transcriber.py       # Optional Whisper STT + honest signal-based captions
+│   ├── analyzer.py          # OpenCV + NumPy/FFmpeg + Whisper speech highlight detection
+│   ├── transcriber.py       # faster-whisper Whisper Speech-to-Text + graceful fallback
 │   ├── title_generator.py   # Hook/signal-driven titles (distinct from test slice labels)
 │   ├── subtitles.py         # SRT & responsive ASS subtitle script builders
 │   ├── video_processor.py   # FFmpeg / ffprobe wrapper (probe, audio, render, thumb, zip)
@@ -46,7 +48,7 @@ AIClipGenerator/
 │       └── app.js
 ├── scripts/
 │   └── generate_sample_video.py  # Generates a synthetic test MP4 with real bursts
-├── tests/                   # Unit + end-to-end API pytest suite
+├── tests/                   # Unit + end-to-end API + real Whisper transcription pytest suite
 ├── output/                  # Generated highlight clips saved here per job
 ├── uploads/                 # Temporary uploads (cleaned up after processing)
 ├── requirements.txt
@@ -70,7 +72,7 @@ From inside the `AIClipGenerator/` directory:
 python3 -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 
-# 2. Install Python dependencies
+# 2. Install Python dependencies (includes faster-whisper)
 pip install -r requirements.txt
 
 # 3. Start the web server
@@ -80,17 +82,17 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 Open **`http://localhost:8000`** in your browser.
 On the same Wi-Fi network, you can also open it on your phone using `http://<your-computer-ip>:8000`.
 
-### Optional: Enable Real Speech-to-Text Subtitles (Whisper)
+### Whisper Speech-to-Text Model Configuration
 
-To replace signal-based captions with real spoken transcription:
+`faster-whisper` is included in `requirements.txt` and runs locally on CPU (`int8`) by default. On the first transcription, it automatically downloads the configured model (`base` by default) from Hugging Face.
 
 ```bash
-pip install faster-whisper
-# Optionally choose model size (tiny, base, small, medium)
+# Optional: pick a faster or more accurate model (tiny, base, small, medium)
 export AICLIP_WHISPER_MODEL=base
-```
 
-When installed, AIClipGenerator automatically detects `faster-whisper` (or `openai-whisper`), transcribes each clip, derives punchy titles from spoken phrases, and marks each clip as `Whisper Speech-to-Text`.
+# Optional: disable Whisper globally
+export AICLIP_ENABLE_WHISPER=false
+```
 
 ## Run from the Command Line (CLI)
 
@@ -98,11 +100,14 @@ When installed, AIClipGenerator automatically detects `faster-whisper` (or `open
 # Generate a test MP4 (optional)
 python3 scripts/generate_sample_video.py sample.mp4
 
-# Run AI highlight detection (saves 5 clips in output/<job_id>/)
+# Run Whisper Speech-to-Text + AI highlight detection (saves 5 clips in output/<job_id>/)
 python3 -m app.cli sample.mp4
 
 # Export 9:16 vertical clips for Reels / Shorts / TikTok
 python3 -m app.cli sample.mp4 --aspect vertical --duration 8
+
+# Skip Whisper for ultra-fast signal-only analysis
+python3 -m app.cli sample.mp4 --no-whisper
 
 # Force evenly spaced test clips (clearly labeled as test slices)
 python3 -m app.cli sample.mp4 --mode test_even
@@ -112,7 +117,7 @@ python3 -m app.cli sample.mp4 --mode test_even
 
 | Mode | Behavior | Label in UI & Output |
 | :--- | :--- | :--- |
-| `auto` (default) | Runs real audio + visual analysis. Falls back to evenly spaced slicing **only** if a video has virtually zero variation (flat/static) or is too short to rank. | **AI-Selected Highlight** (or **Evenly Spaced Test Clip** with explicit fallback notice) |
+| `auto` (default) | Runs real audio + visual analysis (+ Whisper Speech-to-Text timestamps when speech is detected). Falls back to evenly spaced slicing **only** if a video has virtually zero variation (flat/static) or is too short to rank. | **AI-Selected Highlight** (or **Evenly Spaced Test Clip** with explicit fallback notice) |
 | `ai` | Strict AI analysis only. Returns a clear error instead of ever falling back silently. | **AI-Selected Highlight** |
 | `test_even` | Slices the video at uniform intervals for testing or side-by-side comparison. | **Evenly Spaced Test Clip** |
 
@@ -122,8 +127,9 @@ Each run writes a folder at `output/<job_id>/`:
 
 - `ai_clip_01_<title>.mp4` … `ai_clip_05_<title>.mp4` (or `test_even_clip_01_...` in test mode)
 - `ai_clip_01_<title>.srt` … (matching subtitle files)
-- `ai_clip_01_<title>.jpg` … (preview thumbnails)
-- `manifest.json` (source metadata, per-second signal timeline, clip scores, reasons, selection mode, transcript source)
+- `ai_clip_01_<title>.jpg` … (peak-moment preview thumbnails)
+- `transcript.json` & `transcript.txt` (full timestamped **Whisper Speech-to-Text** transcript when speech is detected)
+- `manifest.json` (source metadata, transcript metadata, per-second signal timeline, clip scores, reasons, selection mode, transcript source)
 
 ## API Endpoints
 
