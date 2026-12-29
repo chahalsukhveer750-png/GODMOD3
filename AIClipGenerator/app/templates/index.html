@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>AIClipGenerator — AI Video Highlight Clipper</title>
+  <meta name="description" content="Upload an MP4 video, detect the best moments with audio and visual analysis, and export 5 subtitled highlight clips using FFmpeg." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="/" class="brand" aria-label="AIClipGenerator home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="20" height="16" rx="3"></rect>
+            <path d="M10 9l5 3-5 3V9z" fill="currentColor" stroke="none"></path>
+          </svg>
+        </span>
+        <span class="brand-text">AIClip<span class="brand-thin">Generator</span></span>
+      </a>
+      <div class="header-status" id="systemStatus" aria-live="polite">
+        <span class="status-chip" id="ffmpegChip">FFmpeg: Checking…</span>
+        <span class="status-chip" id="whisperChip">Captions: Checking…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <section class="intro">
+      <h1>Turn long MP4 videos into 5 ready-to-share highlight clips.</h1>
+      <p class="intro-sub">
+        Analyzes audio energy spikes, motion bursts, and scene transitions via OpenCV and FFmpeg. Every clip is saved in <code>output/</code> and clearly labeled as an <strong>AI-Selected Highlight</strong> or an <strong>Evenly Spaced Test Clip</strong>.
+      </p>
+    </section>
+
+    <section class="panel upload-panel" aria-labelledby="uploadHeading">
+      <div class="panel-header">
+        <h2 id="uploadHeading">Upload &amp; Configure</h2>
+        <span class="hint-text" id="maxUploadHint">MP4 up to 500 MB</span>
+      </div>
+
+      <form id="uploadForm" novalidate>
+        <label class="dropzone" id="dropzone" for="videoFile">
+          <input type="file" id="videoFile" name="file" accept="video/mp4,.mp4,.mov,.m4v" required />
+          <div class="dropzone-empty" id="dropzoneEmpty">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <p class="dropzone-title">Tap to choose an MP4 video or drag it here</p>
+            <p class="dropzone-sub">Processed locally on this server with FFmpeg</p>
+          </div>
+          <div class="dropzone-selected hidden" id="dropzoneSelected">
+            <div class="selected-file-info">
+              <strong id="selectedFileName">video.mp4</strong>
+              <span id="selectedFileMeta">0 MB</span>
+            </div>
+            <button type="button" class="btn-link" id="clearFileBtn">Change file</button>
+          </div>
+        </label>
+
+        <div class="mode-block">
+          <span class="field-label">Clip Selection Method</span>
+          <div class="mode-toggle" role="radiogroup" aria-label="Clip Selection Method">
+            <label class="mode-option">
+              <input type="radio" name="mode" value="auto" checked />
+              <span class="mode-card">
+                <strong>AI Highlights (Auto)</strong>
+                <small>Ranks audio &amp; visual peaks; falls back only if flat</small>
+              </span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="ai" />
+              <span class="mode-card">
+                <strong>Strict AI Only</strong>
+                <small>Requires real peaks; never silently falls back</small>
+              </span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="test_even" />
+              <span class="mode-card mode-card-test">
+                <strong>Evenly Spaced Test</strong>
+                <small>Uniform time slices for debugging / comparison</small>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="controls-grid">
+          <label class="field">
+            <span class="field-label">Number of clips</span>
+            <select id="clipCount" name="clip_count">
+              <option value="3">3 clips</option>
+              <option value="5" selected>5 clips (default)</option>
+              <option value="7">7 clips</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Clip duration</span>
+            <select id="clipDuration" name="clip_duration">
+              <option value="6">6 seconds</option>
+              <option value="10" selected>10 seconds</option>
+              <option value="15">15 seconds</option>
+              <option value="20">20 seconds</option>
+              <option value="30">30 seconds</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Output framing</span>
+            <select id="aspectRatio" name="aspect_ratio">
+              <option value="original" selected>Original aspect ratio</option>
+              <option value="vertical">Vertical 9:16 (Reels / Shorts)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="checkbox-row">
+          <label class="toggle-item">
+            <input type="checkbox" id="burnSubtitles" name="burn_subtitles" checked />
+            <span>Burn subtitles into video (also exports <code>.srt</code>)</span>
+          </label>
+          <label class="toggle-item">
+            <input type="checkbox" id="burnTitles" name="burn_titles" checked />
+            <span>Overlay engaging title &amp; mode badge</span>
+          </label>
+        </div>
+
+        <div class="form-error hidden" id="formError" role="alert"></div>
+
+        <button type="submit" class="btn-primary" id="submitBtn">
+          <span id="submitBtnText">Generate 5 Highlight Clips</span>
+        </button>
+      </form>
+    </section>
+
+    <section class="panel progress-panel hidden" id="progressPanel" aria-live="polite">
+      <div class="progress-head">
+        <div>
+          <h2 id="progressTitle">Analyzing video…</h2>
+          <p class="progress-message" id="progressMessage">Uploading MP4 to server…</p>
+        </div>
+        <span class="mono-pct" id="progressPct">0%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+    </section>
+
+    <section class="results-section hidden" id="resultsSection" aria-labelledby="resultsHeading">
+      <div class="results-banner" id="resultsBanner">
+        <div class="results-banner-left">
+          <div class="mode-badge" id="resultModeBadge">AI-Selected Highlights</div>
+          <h2 id="resultsHeading">Generated Clips</h2>
+          <p id="resultsMeta" class="results-meta"></p>
+          <p id="fallbackNotice" class="fallback-notice hidden"></p>
+        </div>
+        <div class="results-banner-actions">
+          <a href="#" class="btn-secondary" id="downloadAllBtn">Download All (.zip)</a>
+        </div>
+      </div>
+
+      <div class="panel timeline-panel">
+        <div class="panel-header timeline-header">
+          <div>
+            <h3>Highlight Signal Timeline</h3>
+            <p class="hint-text">Compare where selected clips land against evenly spaced intervals.</p>
+          </div>
+          <div class="timeline-legend">
+            <span class="legend-item"><i class="swatch swatch-curve"></i> Combined score</span>
+            <span class="legend-item"><i class="swatch swatch-ai"></i> AI pick</span>
+            <span class="legend-item"><i class="swatch swatch-even"></i> Evenly spaced ref</span>
+          </div>
+        </div>
+        <div class="chart-wrap" id="timelineChartWrap">
+          <svg id="timelineSvg" viewBox="0 0 800 165" role="img" aria-label="Video highlight score curve and selected clips"></svg>
+        </div>
+        <div class="timeline-footer">
+          <span id="timelineAudioNote" class="hint-text"></span>
+          <span id="outputPathNote" class="mono-path"></span>
+        </div>
+      </div>
+
+      <div class="clips-grid" id="clipsGrid"></div>
+    </section>
+
+    <section class="panel history-panel" aria-labelledby="historyHeading">
+      <div class="panel-header">
+        <h2 id="historyHeading">Saved Output Jobs</h2>
+        <button type="button" class="btn-link" id="refreshJobsBtn">Refresh</button>
+      </div>
+      <div id="jobsList" class="jobs-list">
+        <p class="empty-history">No saved clips yet. Upload an MP4 above to generate your first batch.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <span>AIClipGenerator · Built with Python, FastAPI, OpenCV &amp; FFmpeg</span>
+    <span class="footer-note">Local output saved in <code>AIClipGenerator/output/</code></span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
